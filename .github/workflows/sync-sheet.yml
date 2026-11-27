@@ -1,0 +1,52 @@
+name: 同步表格数据
+
+on:
+  schedule:
+    # 每 30 分钟同步一次（UTC 时间，GitHub 定时任务可能有几分钟延迟）
+    - cron: '*/30 * * * *'
+  # 支持在 Actions 页面手动触发
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-sheet
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉取四个工作表
+        run: |
+          mkdir -p data
+          API='https://script.google.com/macros/s/AKfycbyOmTOnDkoVi0GyNTe9Wl88eHb6XbTL-6UlWXQFIppCXWjgek80fqBsjl1CR0IY0WLpOA/exec'
+          for i in 1 2 3 4; do
+            curl -sS -L --retry 3 --retry-delay 5 --max-time 30 -o "data/$i.json" "$API?index=$i&_t=$(date +%s)"
+          done
+
+      - name: 校验数据
+        run: |
+          for i in 1 2 3 4; do
+            rows=$(jq 'if (.ok == true and (.rows | type == "array") and (.rows | length > 0)) then (.rows | length) else 0 end' "data/$i.json")
+            if [ "$rows" -eq 0 ]; then
+              echo "data/$i.json 数据异常，保留上一次的数据"
+              exit 1
+            fi
+            echo "data/$i.json 正常，共 $rows 行"
+          done
+
+      - name: 提交变更
+        run: |
+          git config user.name 'sheet-sync-bot'
+          git config user.email 'sheet-sync-bot@users.noreply.github.com'
+          git add data
+          if git diff --cached --quiet; then
+            echo '数据无变化，跳过提交'
+          else
+            git commit -m "chore: 同步表格数据 $(date -u '+%Y-%m-%d %H:%M UTC')"
+            git push
+          fi
